@@ -11,6 +11,11 @@ const connectDB = require("./config/db");
 const User = require("./models/User");
 const Product = require("./models/Product");
 const Order = require("./models/Order");
+const Review = require("./models/Review");
+const Wishlist = require("./models/Wishlist");
+const Notification = require("./models/Notification");
+const Address = require("./models/Address");
+const Support = require("./models/Support");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 
@@ -281,6 +286,13 @@ app.post("/login", async function(req, res){
     if (!isMatch){
       return res.status(400).json({
         message: "Invalid email or password"
+      });
+    }
+
+
+    if (!user.isActive) {
+      return res.status(403).json({
+        message: "Your account has been deactivated. Please contact admin."
       });
     }
 
@@ -956,6 +968,804 @@ app.post("/orders", authMiddleware, async function (req, res){
       });
   }
 })
+
+
+app.post("/reviews", authMiddleware, async function (req, res) {
+  try {
+    if (req.user.role !== "customer") {
+      return res.status(403).json({
+        message: "Only customers can submit reviews"
+      });
+    }
+
+    const { productId, rating, comment } = req.body;
+
+    if (!productId || rating == null) {
+      return res.status(400).json({
+        message: "Product ID and rating are required"
+      });
+    }
+
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+      return res.status(400).json({
+        message: "Rating must be between 1 and 5"
+      });
+    }
+
+    const product = await Product.findById(productId);
+
+    if (!product) {
+      return res.status(404).json({
+        message: "Product not found"
+      });
+    }
+
+    // Customer must have a completed order for this product
+    const completedOrder = await Order.findOne({
+      customer: req.user.id,
+      product: productId,
+      status: "completed"
+    });
+
+    if (!completedOrder) {
+      return res.status(403).json({
+        message: "You can review only products you have purchased and received"
+      });
+    }
+
+    const existingReview = await Review.findOne({
+      customer: req.user.id,
+      product: productId
+    });
+
+    if (existingReview) {
+      return res.status(409).json({
+        message: "You have already reviewed this product"
+      });
+    }
+
+    const review = new Review({
+      customer: req.user.id,
+      product: productId,
+      farmer: product.farmer,
+      rating,
+      comment: comment || ""
+    });
+
+    await review.save();
+
+    res.status(201).json({
+      message: "Review submitted successfully",
+      review
+    });
+
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({
+        message: "You have already reviewed this product"
+      });
+    }
+
+    res.status(500).json({
+      message: "Failed to submit review",
+      error: error.message
+    });
+  }
+});
+
+
+app.get("/reviews/:productId", authMiddleware, async function (req, res) {
+  try {
+    const { productId } = req.params;
+
+    const product = await Product.findById(productId);
+
+    if (!product) {
+      return res.status(404).json({
+        message: "Product not found"
+      });
+    }
+
+    const reviews = await Review.find({ product: productId })
+      .populate("customer", "name")
+      .sort({ createdAt: -1 });
+
+    res.status(200).json({
+      message: "Reviews fetched successfully",
+      totalReviews: reviews.length,
+      reviews
+    });
+
+  } catch (error) {
+    res.status(500).json({
+      message: "Failed to fetch reviews",
+      error: error.message
+    });
+  }
+});
+
+
+app.get("/farmer/reviews", authMiddleware, async function (req, res) {
+  try {
+    if (req.user.role !== "farmer") {
+      return res.status(403).json({
+        message: "Only farmers can view their product reviews"
+      });
+    }
+
+    const reviews = await Review.find({
+      farmer: req.user.id
+    })
+      .populate("customer", "name")
+      .populate("product", "name price")
+      .sort({ createdAt: -1 });
+
+    res.status(200).json({
+      message: "Farmer reviews fetched successfully",
+      totalReviews: reviews.length,
+      reviews
+    });
+
+  } catch (error) {
+    res.status(500).json({
+      message: "Failed to fetch farmer reviews",
+      error: error.message
+    });
+  }
+});
+
+
+app.post("/wishlist/add", authMiddleware, async function (req, res) {
+  try {
+    if (req.user.role !== "customer") {
+      return res.status(403).json({
+        message: "Only customers can add products to wishlist"
+      });
+    }
+
+    const { productId } = req.body;
+
+    if (!productId || !mongoose.Types.ObjectId.isValid(productId)) {
+      return res.status(400).json({
+        message: "Valid product ID is required"
+      });
+    }
+
+    const product = await Product.findById(productId);
+
+    if (!product) {
+      return res.status(404).json({
+        message: "Product not found"
+      });
+    }
+
+    let wishlist = await Wishlist.findOne({
+      customer: req.user.id
+    });
+
+    if (!wishlist) {
+      wishlist = new Wishlist({
+        customer: req.user.id,
+        products: [productId]
+      });
+    } else {
+      if (wishlist.products.some(id => id.toString() === productId)) {
+        return res.status(409).json({
+          message: "Product already exists in wishlist"
+        });
+      }
+
+      wishlist.products.push(productId);
+    }
+
+    await wishlist.save();
+
+    res.status(200).json({
+      message: "Product added to wishlist successfully",
+      wishlist
+    });
+
+  } catch (error) {
+    res.status(500).json({
+      message: "Failed to add product to wishlist",
+      error: error.message
+    });
+  }
+});
+
+
+
+app.get("/wishlist", authMiddleware, async function (req, res) {
+  try {
+    if (req.user.role !== "customer") {
+      return res.status(403).json({
+        message: "Only customers can view wishlist"
+      });
+    }
+
+    const wishlist = await Wishlist.findOne({
+      customer: req.user.id
+    }).populate("products");
+
+    if (!wishlist) {
+      return res.status(200).json({
+        message: "Wishlist is empty",
+        wishlist: []
+      });
+    }
+
+    res.status(200).json({
+      message: "Wishlist fetched successfully",
+      wishlist
+    });
+
+  } catch (error) {
+    res.status(500).json({
+      message: "Failed to fetch wishlist",
+      error: error.message
+    });
+  }
+});
+
+
+
+app.delete("/wishlist/remove/:productId", authMiddleware, async function (req, res) {
+  try {
+    if (req.user.role !== "customer") {
+      return res.status(403).json({
+        message: "Only customers can remove wishlist products"
+      });
+    }
+
+    const { productId } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(productId)) {
+      return res.status(400).json({
+        message: "Invalid product ID"
+      });
+    }
+
+    const wishlist = await Wishlist.findOne({
+      customer: req.user.id
+    });
+
+    if (!wishlist) {
+      return res.status(404).json({
+        message: "Wishlist not found"
+      });
+    }
+
+    const productExists = wishlist.products.some(
+      id => id.toString() === productId
+    );
+
+    if (!productExists) {
+      return res.status(404).json({
+        message: "Product not found in wishlist"
+      });
+    }
+
+    wishlist.products = wishlist.products.filter(
+      id => id.toString() !== productId
+    );
+
+    await wishlist.save();
+
+    res.status(200).json({
+      message: "Product removed from wishlist successfully",
+      wishlist
+    });
+
+  } catch (error) {
+    res.status(500).json({
+      message: "Failed to remove product from wishlist",
+      error: error.message
+    });
+  }
+});
+
+
+
+app.post("/notifications", authMiddleware, async function (req, res) {
+  try {
+    const { title, message, type } = req.body;
+
+    if (!title || !message) {
+      return res.status(400).json({
+        message: "Title and message are required"
+      });
+    }
+
+    const notification = new Notification({
+      user: req.user.id,
+      title,
+      message,
+      type: type || "general"
+    });
+
+    await notification.save();
+
+    res.status(201).json({
+      message: "Notification created successfully",
+      notification
+    });
+
+  } catch (error) {
+    res.status(500).json({
+      message: "Failed to create notification",
+      error: error.message
+    });
+  }
+});
+
+
+
+app.get("/notifications", authMiddleware, async function (req, res) {
+  try {
+    const notifications = await Notification.find({
+      user: req.user.id
+    }).sort({ createdAt: -1 });
+
+    res.status(200).json({
+      message: "Notifications fetched successfully",
+      totalNotifications: notifications.length,
+      unreadCount: notifications.filter(n => !n.isRead).length,
+      notifications
+    });
+
+  } catch (error) {
+    res.status(500).json({
+      message: "Failed to fetch notifications",
+      error: error.message
+    });
+  }
+});
+
+
+
+app.patch("/notifications/:id/read", authMiddleware, async function (req, res) {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({
+        message: "Invalid notification ID"
+      });
+    }
+
+    const notification = await Notification.findOneAndUpdate(
+      {
+        _id: req.params.id,
+        user: req.user.id
+      },
+      {
+        isRead: true
+      },
+      {
+        new: true
+      }
+    );
+
+    if (!notification) {
+      return res.status(404).json({
+        message: "Notification not found"
+      });
+    }
+
+    res.status(200).json({
+      message: "Notification marked as read",
+      notification
+    });
+
+  } catch (error) {
+    res.status(500).json({
+      message: "Failed to update notification",
+      error: error.message
+    });
+  }
+});
+
+
+
+app.delete("/notifications/:id", authMiddleware, async function (req, res) {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({
+        message: "Invalid notification ID"
+      });
+    }
+
+    const notification = await Notification.findOneAndDelete({
+      _id: req.params.id,
+      user: req.user.id
+    });
+
+    if (!notification) {
+      return res.status(404).json({
+        message: "Notification not found"
+      });
+    }
+
+    res.status(200).json({
+      message: "Notification deleted successfully"
+    });
+
+  } catch (error) {
+    res.status(500).json({
+      message: "Failed to delete notification",
+      error: error.message
+    });
+  }
+});
+
+
+
+app.post("/addresses", authMiddleware, async function (req, res) {
+  try {
+    if (req.user.role !== "customer") {
+      return res.status(403).json({
+        message: "Only customers can add addresses"
+      });
+    }
+
+    const {
+      fullName,
+      phone,
+      houseAddress,
+      city,
+      state,
+      pincode,
+      isDefault
+    } = req.body;
+
+    if (
+      !fullName ||
+      !phone ||
+      !houseAddress ||
+      !city ||
+      !state ||
+      !pincode
+    ) {
+      return res.status(400).json({
+        message: "Please provide all required address details"
+      });
+    }
+
+    if (isDefault === true) {
+      await Address.updateMany(
+        { customer: req.user.id },
+        { isDefault: false }
+      );
+    }
+
+    const address = new Address({
+      customer: req.user.id,
+      fullName,
+      phone,
+      houseAddress,
+      city,
+      state,
+      pincode,
+      isDefault: isDefault === true
+    });
+
+    await address.save();
+
+    res.status(201).json({
+      message: "Address added successfully",
+      address
+    });
+
+  } catch (error) {
+    res.status(500).json({
+      message: "Failed to add address",
+      error: error.message
+    });
+  }
+});
+
+
+
+app.get("/addresses", authMiddleware, async function (req, res) {
+  try {
+    if (req.user.role !== "customer") {
+      return res.status(403).json({
+        message: "Only customers can view addresses"
+      });
+    }
+
+    const addresses = await Address.find({
+      customer: req.user.id
+    }).sort({ isDefault: -1, createdAt: -1 });
+
+    res.status(200).json({
+      message: "Addresses fetched successfully",
+      totalAddresses: addresses.length,
+      addresses
+    });
+
+  } catch (error) {
+    res.status(500).json({
+      message: "Failed to fetch addresses",
+      error: error.message
+    });
+  }
+});
+
+
+
+app.put("/addresses/:id", authMiddleware, async (req, res) => {
+    try {
+        if (req.user.role !== "customer") {
+            return res.status(403).json({
+                message: "Only customers can update addresses"
+            });
+        }
+
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+            return res.status(400).json({
+                message: "Invalid address ID"
+            });
+        }
+
+        const address = await Address.findOne({
+            _id: req.params.id,
+            customer: req.user.id
+        });
+
+        if (!address) {
+            return res.status(404).json({
+                message: "Address not found"
+            });
+        }
+
+        const fields = [
+            "fullName",
+            "phone",
+            "houseAddress",
+            "city",
+            "state",
+            "pincode"
+        ];
+
+        fields.forEach((field) => {
+            if (req.body[field] !== undefined) {
+                address[field] = req.body[field];
+            }
+        });
+
+        if (req.body.isDefault === true) {
+            await Address.updateMany(
+                { customer: req.user.id },
+                { $set: { isDefault: false } }
+            );
+
+            address.isDefault = true;
+        } else if (req.body.isDefault === false) {
+            address.isDefault = false;
+        }
+
+        await address.save();
+
+        res.json({
+            message: "Address updated successfully",
+            address
+        });
+
+    } catch (error) {
+        res.status(500).json({
+            message: error.message
+        });
+    }
+});
+
+
+app.delete("/addresses/:id", authMiddleware, async (req, res) => {
+    try {
+        if (req.user.role !== "customer") {
+            return res.status(403).json({
+                message: "Only customers can delete addresses"
+            });
+        }
+
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+            return res.status(400).json({
+                message: "Invalid address ID"
+            });
+        }
+
+        const address = await Address.findOneAndDelete({
+            _id: req.params.id,
+            customer: req.user.id
+        });
+
+        if (!address) {
+            return res.status(404).json({
+                message: "Address not found"
+            });
+        }
+
+        res.json({
+            message: "Address deleted successfully"
+        });
+
+    } catch (error) {
+        res.status(500).json({
+            message: error.message
+        });
+    }
+});
+
+
+app.post("/support", authMiddleware, async (req, res) => {
+    try {
+        if (req.user.role !== "customer") {
+            return res.status(403).json({
+                message: "Only customers can create support requests"
+            });
+        }
+
+        const { subject, message } = req.body;
+
+        if (!subject || !message) {
+            return res.status(400).json({
+                message: "Subject and message are required"
+            });
+        }
+
+        if (subject.trim().length === 0 || message.trim().length === 0) {
+            return res.status(400).json({
+                message: "Subject and message cannot be empty"
+            });
+        }
+
+        if (message.length > 1000) {
+            return res.status(400).json({
+                message: "Message cannot exceed 1000 characters"
+            });
+        }
+
+        const support = await Support.create({
+            customer: req.user.id,
+            subject,
+            message
+        });
+
+        res.status(201).json({
+            message: "Support request submitted successfully",
+            support
+        });
+
+    } catch (error) {
+        res.status(500).json({
+            message: error.message
+        });
+    }
+});
+
+
+app.get("/support", authMiddleware, async (req, res) => {
+    try {
+        if (req.user.role !== "customer") {
+            return res.status(403).json({
+                message: "Only customers can view their support requests"
+            });
+        }
+
+        const complaints = await Support.find({
+            customer: req.user.id
+        }).sort({ createdAt: -1 });
+
+        res.json({
+            totalComplaints: complaints.length,
+            complaints
+        });
+
+    } catch (error) {
+        res.status(500).json({
+            message: error.message
+        });
+    }
+});
+
+
+app.get("/admin/support", authMiddleware, async (req, res) => {
+    try {
+        if (req.user.role !== "admin") {
+            return res.status(403).json({
+                message: "Only admin can view all complaints"
+            });
+        }
+
+        const complaints = await Support.find()
+            .populate("customer", "name email")
+            .sort({ createdAt: -1 });
+
+        res.json({
+            totalComplaints: complaints.length,
+            complaints
+        });
+
+    } catch (error) {
+        res.status(500).json({
+            message: error.message
+        });
+    }
+});
+
+
+app.put("/admin/support/:id", authMiddleware, async (req, res) => {
+    try {
+        if (req.user.role !== "admin") {
+            return res.status(403).json({
+                message: "Only admin can update complaints"
+            });
+        }
+
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+            return res.status(400).json({
+                message: "Invalid complaint ID"
+            });
+        }
+
+        const { status, adminReply } = req.body;
+
+        const allowedStatuses = [
+            "open",
+            "in-progress",
+            "resolved",
+            "closed"
+        ];
+
+        if (status !== undefined && !allowedStatuses.includes(status)) {
+            return res.status(400).json({
+                message: "Invalid complaint status"
+            });
+        }
+
+        if (adminReply !== undefined && typeof adminReply !== "string") {
+            return res.status(400).json({
+                message: "Admin reply must be text"
+            });
+        }
+
+        const complaint = await Support.findById(req.params.id);
+
+        if (!complaint) {
+            return res.status(404).json({
+                message: "Complaint not found"
+            });
+        }
+
+        if (status !== undefined) {
+            complaint.status = status;
+        }
+
+        if (adminReply !== undefined) {
+            complaint.adminReply = adminReply.trim();
+        }
+
+        await complaint.save();
+
+        res.json({
+            message: "Complaint updated successfully",
+            complaint
+        });
+
+    } catch (error) {
+        res.status(500).json({
+            message: error.message
+        });
+    }
+});
+
+
+
+
+
+
+
+
+
+
 
 
 

@@ -32,6 +32,34 @@ const orderSchema = new mongoose.Schema({
         min: 0
     },
 
+    // Payment details
+    paymentMethod: {
+        type: String,
+        enum: ["COD", "RAZORPAY"],
+        default: "COD"
+    },
+
+    paymentStatus: {
+        type: String,
+        enum: ["pending", "paid", "failed"],
+        default: "pending"
+    },
+
+    razorpayOrderId: {
+        type: String,
+        default: ""
+    },
+
+    razorpayPaymentId: {
+        type: String,
+        default: ""
+    },
+
+    razorpaySignature: {
+        type: String,
+        default: ""
+    },
+
     status: {
         type: String,
         enum: [
@@ -61,6 +89,7 @@ const orderSchema = new mongoose.Schema({
         enum: ["none", "pending", "approved", "rejected"],
         default: "none"
     }
+
 }, { timestamps: true });
 
 const Order = mongoose.model("Order", orderSchema);
